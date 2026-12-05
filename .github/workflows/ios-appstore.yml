@@ -1,0 +1,102 @@
+name: Signed iOS App Store build
+on:
+  push:
+    branches: [codex/ios-appstore-build]
+    paths: [.github/workflows/ios-appstore.yml]
+permissions:
+  contents: read
+concurrency: ios-appstore-build
+jobs:
+  archive:
+    runs-on: macos-15
+    timeout-minutes: 65
+    environment: ios-appstore
+    env:
+      PUB_HOSTED_URL: https://pub.flutter-io.cn
+      COCOAPODS_DISABLE_STATS: 'true'
+      VERSION: 2.6.0
+      BUILD_NUMBER: '20601'
+      SOURCE: 197eced905a3a9528d1722500cca8d504783cac6
+      APP_ID: io.github.thebrotherhoodofscu.bugaoshan.ios
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: The-Brotherhood-of-SCU/Bugaoshan
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - uses: subosito/flutter-action@f2c4f6686ca8e8d6e6d0f28410eeef506ed66aff
+        with:
+          channel: stable
+          flutter-version: 3.44.9
+      - name: Prepare release sources
+        run: |
+          if test -d /Applications/Xcode_26.3.app; then sudo xcode-select -s /Applications/Xcode_26.3.app; fi
+          xcodebuild -version
+          python3 .github/scripts/pub_get_with_fallback.py
+          dart run build_runner build --delete-conflicting-outputs
+          flutter gen-l10n
+      - name: Configure archive signing for both targets
+        env:
+          P12: ${{ secrets.IOS_CERTIFICATE }}
+          P12_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          APP_PROFILE: ${{ secrets.IOS_APP_PROFILE }}
+          WIDGET_PROFILE: ${{ secrets.IOS_WIDGET_PROFILE }}
+        run: |
+          umask 077
+          kc="$RUNNER_TEMP/ios-signing.keychain-db"
+          kp=$(openssl rand -hex 20)
+          security create-keychain -p "$kp" "$kc"
+          security set-keychain-settings -lut 7200 "$kc"
+          security unlock-keychain -p "$kp" "$kc"
+          printf '%s' "$P12" | base64 -D > "$RUNNER_TEMP/signing.p12"
+          security import "$RUNNER_TEMP/signing.p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          rm "$RUNNER_TEMP/signing.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kp" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" "$HOME/Library/Keychains/login.keychain-db"
+          security find-identity -v -p codesigning "$kc"
+          python3 - <<'PY'
+          import os, base64, pathlib, plistlib, subprocess, re
+          path = pathlib.Path('ios/Runner.xcodeproj/project.pbxproj')
+          text = path.read_text()
+          profiles = {}
+          for key in ['APP_PROFILE','WIDGET_PROFILE']:
+              raw = base64.b64decode(os.environ[key]); p = pathlib.Path(os.environ['RUNNER_TEMP']) / (key + '.mobileprovision'); p.write_bytes(raw)
+              info = plistlib.loads(subprocess.check_output(['security','cms','-D','-i',str(p)])); bundle = info['Entitlements']['application-identifier'].split('.',1)[1]; profiles[bundle] = info['Name']
+              for d in ['Library/Developer/Xcode/UserData/Provisioning Profiles','Library/MobileDevice/Provisioning Profiles']:
+                  parent = pathlib.Path.home()/d; parent.mkdir(exist_ok=True,parents=True); (parent/(info['UUID']+'.mobileprovision')).write_bytes(raw)
+          def signing(match):
+              block = match[0]; bundle = re.search(r'PRODUCT_BUNDLE_IDENTIFIER = ([^;]+);', block)
+              if not bundle or bundle[1] not in profiles: return block
+              block = re.sub(r'^\s*(?:CODE_SIGN_STYLE|CODE_SIGN_IDENTITY|"CODE_SIGN_IDENTITY\[sdk=iphoneos\*\]") = [^;]+;', '', block, flags=re.M)
+              return block.replace('buildSettings = {','buildSettings = {\n\t\t\t\tCODE_SIGN_STYLE = Manual;\n\t\t\t\t"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "Apple Distribution";\n\t\t\t\tPROVISIONING_PROFILE_SPECIFIER = "'+profiles[bundle[1]]+'";')
+          text = re.sub(r'buildSettings = \{.*?\n\s*\};\n\s*name = [^;]+;', signing,text,flags=re.S); assert text.count('PROVISIONING_PROFILE_SPECIFIER = ') >= 6; path.write_text(text)
+          opts={'method':'app-store-connect','teamID':'2MDTD66RDG','signingStyle':'manual','signingCertificate':'Apple Distribution','provisioningProfiles': profiles,'manageAppVersionAndBuildNumber':False,'uploadSymbols':False}
+          (pathlib.Path(os.environ['RUNNER_TEMP'])/'export.plist').write_bytes(plistlib.dumps(opts))
+          PY
+      - name: Archive and export the IPA
+        run: |
+          flutter build ipa --release --no-pub --build-name="$VERSION" --build-number="$BUILD_NUMBER" --export-options-plist="$RUNNER_TEMP/export.plist" --dart-define="GIT_TAG=v$VERSION" --dart-define="GIT_COMMIT=$SOURCE" --dart-define="GIT_COMMIT_DATE=$(git log -1 --format=%ci)"
+          test -f build/ios/ipa/*.ipa
+      - name: Verify embedded signatures and metadata
+        run: |
+          dir="$RUNNER_TEMP/verify-ipa"
+          unzip -q build/ios/ipa/*.ipa -d "$dir"
+          python3 - "$dir" <<'PY'
+          import pathlib, plistlib, subprocess, sys, os
+          app = next(pathlib.Path(sys.argv[1]).glob('Payload/*.app')); widget = next(app.glob('PlugIns/*.appex'))
+          for target,bundle in [(app,os.environ['APP_ID']), (widget,os.environ['APP_ID']+'.CourseWidget')]:
+              subprocess.run(['codesign','--verify','--strict',str(target)],check=True)
+              ent=plistlib.loads(subprocess.check_output(['codesign','-d','--entitlements',':-',str(target)])); info=plistlib.loads((target/'Info.plist').read_bytes()); assert 'group.'+os.environ['APP_ID'] in ent['com.apple.security.application-groups']; assert ent['application-identifier']=='2MDTD66RDG.'+bundle and not ent.get('get-task-allow',False); assert (info['CFBundleIdentifier'],info['CFBundleShortVersionString'],info['CFBundleVersion'])==(bundle,os.environ['VERSION'],os.environ['BUILD_NUMBER']); assert (target/'PrivacyInfo.xcprivacy').is_file(); print(bundle,info['CFBundleVersion'])
+          PY
+      - name: Upload verified IPA to App Store Connect
+        env:
+          ASC_KEY_B64: ${{ secrets.IOS_UPLOAD_KEY }}
+          ASC_KEY_ID: ${{ secrets.IOS_UPLOAD_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.IOS_UPLOAD_ISSUER }}
+        run: |
+          umask 077
+          export API_PRIVATE_KEYS_DIR="$RUNNER_TEMP/upload-key"
+          mkdir -p "$API_PRIVATE_KEYS_DIR"
+          trap 'rm -rf "$API_PRIVATE_KEYS_DIR"' EXIT
+          printf '%s' "$ASC_KEY_B64" | base64 -D > "$API_PRIVATE_KEYS_DIR/AuthKey_${ASC_KEY_ID}.p8"
+          xcrun altool --upload-app -f build/ios/ipa/*.ipa -t ios --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER"
