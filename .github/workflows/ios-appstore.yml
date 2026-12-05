@@ -1,4 +1,4 @@
-name: Signed iOS App Store build
+name: Signed iOS TestFlight preview
 on:
   push:
     branches: [codex/ios-appstore-build]
@@ -14,9 +14,9 @@ jobs:
     env:
       PUB_HOSTED_URL: https://pub.flutter-io.cn
       COCOAPODS_DISABLE_STATS: 'true'
-      VERSION: 2.6.0
-      BUILD_NUMBER: '20601'
-      SOURCE: 197eced905a3a9528d1722500cca8d504783cac6
+      VERSION: 2.6.1
+      BUILD_NUMBER: '20612'
+      SOURCE: e839f5b7d883efd333fa6e347dca2c9d1b59de53
       APP_ID: io.github.thebrotherhoodofscu.bugaoshan.ios
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -75,7 +75,7 @@ jobs:
           PY
       - name: Archive and export the IPA
         run: |
-          flutter build ipa --release --no-pub --build-name="$VERSION" --build-number="$BUILD_NUMBER" --export-options-plist="$RUNNER_TEMP/export.plist" --dart-define="GIT_TAG=v$VERSION" --dart-define="GIT_COMMIT=$SOURCE" --dart-define="GIT_COMMIT_DATE=$(git log -1 --format=%ci)"
+          flutter build ipa --release --no-pub --build-name="$VERSION" --build-number="$BUILD_NUMBER" --export-options-plist="$RUNNER_TEMP/export.plist" --dart-define="GIT_TAG=v2.6.1-preview.12" --dart-define="GIT_COMMIT=$SOURCE" --dart-define="GIT_COMMIT_DATE=$(git log -1 --format=%ci)"
           test -f build/ios/ipa/*.ipa
       - name: Verify embedded signatures and metadata
         run: |
