@@ -70,9 +70,32 @@ jobs:
           ref: ${{ needs.resolve.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
+      # Use the exact SDK pin from the upstream commit selected above.
+      - name: Resolve Flutter version from upstream checkout
+        id: flutter_sdk
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          config = Path("source/.github/actions/setup/action.yml")
+          if not config.is_file():
+              raise SystemExit(f"Upstream Flutter setup file not found: {config}")
+
+          pins = re.findall(r"(?m)^[ \t]+flutter-version:[ \t]*([^\r\n]*)", config.read_text(encoding="utf-8"))
+          match = re.fullmatch(r"""(['"]?)([0-9]+\.[0-9]+\.[0-9]+)\1(?:[ \t]+#.*)?""", pins[0].strip()) if len(pins) == 1 else None
+          if match is None:
+              raise SystemExit(f"Expected exactly one literal Flutter version pin in {config}")
+
+          version = match.group(2)
+          print(f"Using upstream Flutter {version}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"version={version}", file=output)
+          PY
       - uses: subosito/flutter-action@v2.18.0
         with:
-          flutter-version: '3.44.9'
+          flutter-version: ${{ steps.flutter_sdk.outputs.version }}
           channel: stable
           cache: true
       - name: Compile upstream app without credentials
