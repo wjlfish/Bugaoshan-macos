@@ -27,8 +27,7 @@ flutter gen-l10n
 
 args=(--release --config-only)
 if [ "$mode" = archive ]; then
-  # Share the release pair with the notarized DMG; Android preview numbering is
-  # independent and must not downgrade an already released Mac store version.
+  # App Store archives have their own manually maintained version and build.
   MACOS_BUILD_NAME="${MACOS_BUILD_NAME:-$(python3 -c 'import json; print(json.load(open(".github/macos-signing.json"))["version"])')}"
   MACOS_BUILD_NUMBER="${MACOS_BUILD_NUMBER:-$(python3 -c 'import json; print(json.load(open(".github/macos-signing.json"))["build"])')}"
 fi

@@ -20,7 +20,10 @@ from pathlib import Path
 from verify_macos_bundle import APP_GROUP, BUNDLE_ID, TEAM_ID, require, verify
 
 SOURCE_REPOSITORY = "The-Brotherhood-of-SCU/Bugaoshan"
-TAG_RE = re.compile(r"v\d+\.\d+\.\d+(?:-[A-Za-z0-9][A-Za-z0-9.-]*)?\Z")
+TAG_RE = re.compile(
+    r"v(?P<version>[0-9]+\.[0-9]+\.[0-9]+)"
+    r"(?:-(?:preview(?:\.(?P<preview>[1-9][0-9]*))?|rc(?P<rc>[1-9][0-9]*)?))?\Z"
+)
 MACHO_MAGIC = {bytes.fromhex(x) for x in ("cafebabe", "bebafeca", "cffaedfe", "feedfacf")}
 
 
@@ -36,10 +39,28 @@ def asset_name(tag):
     return f"bugaoshan_{tag[1:]}_macos_universal.dmg"
 
 
-def distribution_version(config):
-    require(bool(re.fullmatch(r"\d+\.\d+\.\d+", config.get("version", ""))), "Invalid Mac distribution version")
-    require(bool(re.fullmatch(r"[1-9]\d*", config.get("build", ""))), "Invalid Mac distribution build")
-    return config["version"], config["build"]
+def distribution_version(tag):
+    """Encode upstream preview < RC < stable in a numeric DMG build."""
+    match = TAG_RE.fullmatch(tag)
+    require(match, "Invalid upstream release tag")
+    version = match["version"]
+    major, minor, patch = map(int, version.split("."))
+    require(version == f"{major}.{minor}.{patch}" and minor < 100 and patch < 100,
+            "Invalid or ambiguous DMG version")
+
+    # Reserve four digits after upstream's major*10000 + minor*100 + patch.
+    # The initial -preview and -rc tags have no sequence number.
+    if "-preview" in tag:
+        sequence = int(match["preview"] or 0)
+        require(sequence < 5000, "DMG preview sequence out of range")
+    elif "-rc" in tag:
+        sequence = 5000 + int(match["rc"] or 0)
+        require(sequence < 9999, "DMG RC sequence out of range")
+    else:
+        sequence = 9999
+    build = (major * 10000 + minor * 100 + patch) * 10000 + sequence
+    require(0 < build <= 2_147_483_647, "DMG build out of range")
+    return version, str(build)
 
 
 def check_manifest(manifest, dmg, tag, sha, version, build):
@@ -216,8 +237,13 @@ def main():
     parser.add_argument("--notary-key-id", default=os.environ.get("NOTARY_KEY_ID"))
     parser.add_argument("--notary-issuer", default=os.environ.get("NOTARY_ISSUER_ID"))
     args = parser.parse_args()
-    if not args.version or not args.build:
-        args.version, args.build = distribution_version(json.loads((args.source / ".github/macos-signing.json").read_text()))
+    if args.version is None and args.build is None:
+        args.version, args.build = distribution_version(args.tag)
+    else:
+        require(args.version and args.build, "Provide both --version and --build")
+        if args.mode == "sign":
+            require((args.version, args.build) == distribution_version(args.tag),
+                    "DMG version/build do not match the upstream tag")
     if args.mode == "sign":
         sign(args)
     else:

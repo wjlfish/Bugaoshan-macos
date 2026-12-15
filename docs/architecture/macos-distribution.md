@@ -44,15 +44,23 @@ bash tool/macos_distribution.sh export
 
 PR 与 build-only 调用 `build-macos.yml` 的无证书 universal 构建，验证制品保留 7 天。商店归档、安装器签名和上传通过上述本机流程处理。
 
-站外安装使用独立的 Developer ID Application 证书（团队 `2MDTD66RDG`），并为主应用和 Widget 分别嵌入 Developer ID 描述文件。App Store 签名不能直接用于 GitHub DMG。专用仓库 [wjlfish/Bugaoshan-macos](https://github.com/wjlfish/Bugaoshan-macos) 的默认分支 `macos-signing` 保存发布工具，每 10 分钟同步上游 `main` / `preview` 并寻找尚未签名的新 tag；同步不会覆盖签名分支。仅接受上游发布分支已包含、且带有 `.github/macos-signing.json` 的 tag，旧版不自动补发。
+站外安装使用独立的 Developer ID Application 证书（团队 `2MDTD66RDG`），并为主应用和 Widget 分别嵌入 Developer ID 描述文件。App Store 签名不能直接用于 GitHub DMG。专用仓库 [wjlfish/Bugaoshan-macos](https://github.com/wjlfish/Bugaoshan-macos) 的 `macos-signing` 分支每半小时检查上游最新发布 tag，也可通过工作流的 `tag` 输入手动指定。仅处理上游 `main` 或 `preview` 已包含的提交，跳过已公开发布的 DMG。上游无需提供签名配置，也无需等待签名仓库完成发布。
 
-Mac 商店归档与 DMG 共用 `.github/macos-signing.json` 的 `version` / `build`，与 Android 的预览版版本号规则独立。每次 Mac 商店更新前递增该文件；DMG tag / 源码仍与上游 Release 严格匹配，包内 Mac 版本以 manifest 为准。`MACOS_BUILD_NAME` / `MACOS_BUILD_NUMBER` 仅用于本地诊断覆盖，实际商店发布使用该文件的值。
+商店归档单独使用本仓库的 `.github/macos-signing.json`，每次上传前手动更新 `version` 和 `build`。归档时可用 `MACOS_BUILD_NAME` / `MACOS_BUILD_NUMBER` 做本地诊断覆盖。
 
-`signed-macos-release.yml` 将无凭据构建与签名分为两个 job。签名 job 使用专用分支上的工具，临时钥匙串导入证书，逐层签名所有 Mach-O、Framework、Widget 和主应用，启用 Hardened Runtime 与安全时间戳。随后分别公证并装订 app / DMG，执行 `codesign` / `stapler` / Gatekeeper 校验。签名仓库发布 `macos-vX.Y.Z...` 暂存 Release，包含 universal DMG 和记录上游 tag / commit / 构建版本 / SHA-256 / 公证状态的 `macos-manifest.json`。
+DMG 使用已校验的上游 tag。预览版和 RC 的 `pubspec.yaml` 可能仍是上一正式版，因此从 tag 取 `X.Y.Z` 作为 [CFBundleShortVersionString](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleshortversionstring)，完整 tag 保留在文件名（省略前导 `v`）和 manifest 的 `source_tag` 中。[CFBundleVersion](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleversion) 在上游版本编码 `X × 10000 + Y × 100 + Z` 后追加四位数字，确保同版本的预览版、RC 和正式版依次递增。
+
+| 上游 tag | 四位后缀 | 构建号示例 |
+| --- | --- | --- |
+| `v2.5.4-preview`、`v2.5.4-preview.N` | 0000、0001–4999 | `preview.36` → `205040036` |
+| `v2.5.4-rc`、`v2.5.4-rcN` | 5000、5001–9998 | `rc1` → `205045001` |
+| `v2.5.4` | 9999 | `205049999` |
+
+为避免重复编码，`Y` 和 `Z` 各不超过 99，数字不得有多余的前导零，序号 `N` 从 1 起。脚本拒绝超出对应范围的序号及无法用正的 32 位有符号整数表示的构建号。
+
+`signed-macos-release.yml` 先解析版本，再分别执行无凭据构建与签名。签名 job 使用专用分支上的工具，临时钥匙串导入证书，逐层签名所有 Mach-O、Framework、Widget 和主应用，启用 Hardened Runtime 与安全时间戳。随后分别公证并装订 app / DMG，执行 `codesign` / `stapler` / Gatekeeper 校验。签名仓库发布 `macos-vX.Y.Z...` 独立 Release，包含 universal DMG 和记录上游 tag / commit / 构建版本 / SHA-256 / 公证状态的 `macos-manifest.json`。
 
 所需 Secrets：`MACOS_CERTIFICATE_P12_BASE64`、`MACOS_CERTIFICATE_PASSWORD`、`MACOS_APP_PROFILE_BASE64`、`MACOS_WIDGET_PROFILE_BASE64`、`NOTARY_KEY_P8`、`NOTARY_KEY_ID`、`NOTARY_ISSUER_ID`。公证使用独立的 App Store Connect **团队 API 密钥**（Developer 角色）；个人 API 密钥不能用于 notarytool。无需把 GitHub 个人 PAT 交给上游或签名仓库。
-
-原仓库变量 `MACOS_SIGNING_ENABLED=true` 启用必需的签名制品门禁。`build-macos.yml` 等待专用仓库发布同一 tag / commit 的 DMG，复核 manifest、校验和、Developer ID、双架构、实际包内版本与公证票据，通过后才上传 `macos-release` 制品。`release.yml` 在发布 Release 前将 DMG 与 Android / Windows 安装包一起上传；超时、错版本、错签名、缺失公证均阻止发布，不回退未签名包。变量未启用时只执行原有构建验证。可通过签名工作流的 `tag` 输入重试待处理 tag。
 
 macOS 凭据统一使用 Data Protection Keychain，服务名独立于插件默认值，权限由签名和描述文件中的 access group 决定。旧实现 `usesDataProtectionKeychain: false` 使用登录钥匙串，其 ACL 绑定旧应用签名，更新后会对多个凭据反复弹授权。新版不自动读取、删除或迁移旧钥匙串项目；既有 Mac 用户需重新登录一次，本地课表和设置保留。iOS 的服务名和可访问性设置保持原样。
 

@@ -24,13 +24,13 @@ class MacDistributionTest(unittest.TestCase):
             dmg.write_bytes(b"notarized-test-fixture")
             manifest = {"schema": 1, "source_repository": macos_dmg.SOURCE_REPOSITORY,
                         "source_tag": "v2.5.4-preview.13", "source_sha": "a" * 40,
-                        "version": "2.5.3", "build": "20503", "team_id": macos_dmg.TEAM_ID,
+                        "version": "2.5.4", "build": "205040013", "team_id": macos_dmg.TEAM_ID,
                         "asset": dmg.name, "notarization_status": "Accepted", "notarization_id": "receipt",
                         "sha256": hashlib.sha256(dmg.read_bytes()).hexdigest()}
-            args = (dmg, "v2.5.4-preview.13", "a" * 40, "2.5.3", "20503")
+            args = (dmg, "v2.5.4-preview.13", "a" * 40, *macos_dmg.distribution_version("v2.5.4-preview.13"))
             macos_dmg.check_manifest(manifest, *args)
             for key, wrong in [("source_sha", "b" * 40), ("source_tag", "v2.5.3"),
-                               ("team_id", "OTHER"), ("build", "20504"),
+                               ("team_id", "OTHER"), ("version", "2.5.3"), ("build", "20513"),
                                ("notarization_status", "In Progress"), ("source_repository", "other/repo")]:
                 with self.subTest(key=key), self.assertRaises(ValueError):
                     macos_dmg.check_manifest(dict(manifest, **{key: wrong}), *args)
@@ -63,15 +63,14 @@ class MacDistributionTest(unittest.TestCase):
         result = subprocess.check_output([sys.executable, str(script)], env=dict(env, MACOS_SIGNED="true"), text=True)
         self.assertIn("bugaoshan_2.5.3_macos_universal.dmg", result)
 
-    def test_wait_timeout_is_a_failure_not_an_unsigned_download(self):
-        args = type("Args", (), {"tag": "v2.5.3", "timeout": 0})()
-        with tempfile.TemporaryDirectory() as temporary:
-            args.output = Path(temporary)
-            with patch.object(macos_signing, "run", return_value=subprocess.CompletedProcess([], 1, "", "404")):
-                with self.assertRaises(TimeoutError):
-                    macos_signing.fetch(args)
+    def test_release_lookup_timeout_blocks_selection(self):
+        timeout = subprocess.CompletedProcess([], 1, "", "network timeout")
+        with patch.object(macos_signing, "git", return_value="v2.5.4"), \
+                patch.object(macos_signing, "run", return_value=timeout):
+            with self.assertRaisesRegex(RuntimeError, "network timeout"):
+                macos_signing.select(Path("source"))
 
-    def test_mac_store_and_dmg_use_the_explicit_mac_version_not_android_preview_version(self):
+    def test_requested_tag_determines_dmg_version_despite_store_config_and_later_head(self):
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary)
             def git(*args):
@@ -105,7 +104,7 @@ class MacDistributionTest(unittest.TestCase):
                 result = macos_signing.select(source, "v2.5.4-preview.13")
             self.assertEqual(result["sha"], expected_sha)
             self.assertEqual(result["version"], "2.5.4")
-            self.assertEqual(result["build"], "20513")
+            self.assertEqual(result["build"], "205040013")
 
 
 if __name__ == "__main__":

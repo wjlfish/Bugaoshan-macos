@@ -32,8 +32,8 @@ def select(source, requested=""):
     if not any(run("git", "merge-base", "--is-ancestor", sha, f"origin/{branch}",
                    cwd=source, check=False).returncode == 0 for branch in ("main", "preview")):
         raise ValueError("Release tag is outside upstream main/preview")
-    config = Path(__file__).resolve().parents[1] / "macos-signing.json"
-    version, build = distribution_version(json.loads(config.read_text()))
+    # Preview and RC commits can still carry the previous stable pubspec.
+    version, build = distribution_version(tag)
     return {"tag": tag, "sha": sha, "version": version, "build": build, "ready": "true"}
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
